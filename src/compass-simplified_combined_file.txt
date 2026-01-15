@@ -1,0 +1,179 @@
+
+main.cpp  :
+#include <Arduino.h>
+
+
+#include "Compass.h"
+#include <Wire.h>
+#include <SparkFun_BNO08x_Arduino_Library.h>
+#include <Adafruit_MCP23X17.h>
+
+#define BNO08X_RESET -1
+#define TIMEOUT_BOOT_BNO 100
+#define BNO08X_I2C_ADDRESS 0x4B
+Adafruit_MCP23X17 mcp;
+
+unsigned long millisOld;
+const unsigned long vibrationDurationMillis = 200UL;
+const unsigned long vibrationIntervalMillis = 1000UL;
+const unsigned long serialKeepDurationMillis = 10UL * 1000UL;
+
+int degree_shift;
+long lastSerialRecv = -10000L;
+float lastSerialHeading = 0.0f;
+
+Compass compass;
+/*Adafruit_BNO08x bno08x(BNO08X_RESET); */
+
+BNO08x imu;
+
+void sensorValueToDegree(int &degree_shift);
+
+void setup() {
+    Serial.begin(9600);
+    Serial.println("Setup started");
+    Wire.begin();
+    mcp.begin_I2C(0x20);
+    Wire.setClock(10000);
+
+    delay(200);   // ⭐ IMPORTANT: let BNO085 boot ⭐
+
+    if (!imu.begin())
+    {
+        Serial.println("BNO08x not detected!");
+        while (1);
+    }
+
+    Serial.println("BNO08x ready");
+
+    Compass::setReports(&imu, SH2_ROTATION_VECTOR,
+                        compass.getReportInterval());
+
+}
+
+
+
+void loop() {
+
+
+    delay(10);
+
+
+    float heading = compass.getHeading(&imu, degree_shift);
+    Serial.println(heading);
+    
+
+}
+
+
+Compass.cpp        :                                                  
+
+#include "Compass.h"
+
+void Compass::quaternionToEuler(float qr, float qi, float qj, float qk, euler_t* ypr, bool degrees) {
+    float sqr = sq(qr);
+    float sqi = sq(qi);
+    float sqj = sq(qj);
+    float sqk = sq(qk);
+    ypr->yaw = atan2(2.0 * (qi * qj + qk * qr), (sqi - sqj - sqk + sqr));
+    ypr->pitch = asin(-2.0 * (qi * qk - qj * qr) / (sqi + sqj + sqk + sqr));
+    ypr->roll = atan2(2.0 * (qj * qk + qi * qr), (-sqi - sqj + sqk + sqr));
+    if (degrees) {
+        ypr->yaw *= RAD_TO_DEG;
+        ypr->pitch *= RAD_TO_DEG;
+        ypr->roll *= RAD_TO_DEG;
+    }
+}
+
+float Compass::getNorthDirection(float yaw) {
+    if (yaw < 0) {
+        return (360 + yaw);
+    } else {
+        return yaw;
+    }
+}
+
+float Compass::ConvertToShownDirection(float AbsDir, int degree_shift) {
+    return ((int(AbsDir) + degree_shift) % 360);
+}
+
+void Compass::quaternionToEulerRV(sh2_RotationVectorWAcc_t* rotational_vector,
+                                  euler_t* ypr, 
+                                  bool degrees) {
+    quaternionToEuler(rotational_vector->real, rotational_vector->i, rotational_vector->j, rotational_vector->k, ypr, degrees);
+}
+
+void Compass::quaternionToEulerGI(sh2_GyroIntegratedRV_t* rotational_vector, 
+                                  euler_t* ypr, 
+                                  bool degrees) {
+    quaternionToEuler(rotational_vector->real, rotational_vector->i, rotational_vector->j, rotational_vector->k, ypr, degrees);
+}
+
+float Compass::getHeading(BNO08x* imu, int degree_shift) {
+    if (update_sensor_1 == false) {
+        if (imu->getSensorEvent()) {
+            sensorValue_1 = imu->sensorValue;
+            update_sensor_1 = true;
+        }
+    }
+
+    if (update_sensor_1) {
+        if (reportType == SH2_ROTATION_VECTOR) {
+            quaternionToEulerRV(&sensorValue_1.un.rotationVector, &ypr_1, true);
+        } else if (reportType == SH2_GYRO_INTEGRATED_RV) {
+            quaternionToEulerGI(&sensorValue_1.un.gyroIntegratedRV, &ypr_1, true);
+        }
+        update_sensor_1 = false;
+    }
+
+    float absDir = getNorthDirection(ypr_1.yaw);
+    float shownDir = ConvertToShownDirection(absDir, degree_shift);
+    return shownDir;
+}
+
+void Compass::setReports(BNO08x* imu, sh2_SensorId_t reportType, long report_interval)
+{
+    if (!imu->enableReport(reportType, report_interval))
+    {
+        Serial.println("Could not enable rotation vector on BNO08x");
+    }
+}
+Compass.h     :                                                       
+
+#ifndef COMPASS_H
+#define COMPASS_H
+
+#include <Arduino.h>
+#include <Wire.h>
+#include <sh2_SensorValue.h>
+#include <SparkFun_BNO08x_Arduino_Library.h>
+
+struct euler_t {
+  float yaw;
+  float pitch;
+  float roll;
+};
+
+class Compass {
+public:
+    Compass() : update_sensor_1(false),  reportType(SH2_ROTATION_VECTOR), reportIntervalUs(100000L) {}
+    float getHeading(BNO08x* bno08x, int degree_shift);
+    long getReportInterval() const { return reportIntervalUs; }
+    static void setReports(BNO08x* bno08x, sh2_SensorId_t reportType, long report_interval);
+
+private:
+    euler_t ypr_1;
+    sh2_SensorValue_t sensorValue_1;
+    bool update_sensor_1;
+    sh2_SensorId_t reportType;
+    long reportIntervalUs;
+
+    static void quaternionToEuler(float qr, float qi, float qj, float qk, euler_t* ypr, bool degrees);
+    static void quaternionToEulerRV(sh2_RotationVectorWAcc_t* rotational_vector, euler_t* ypr, bool degrees);
+    static void quaternionToEulerGI(sh2_GyroIntegratedRV_t* rotational_vector, euler_t* ypr, bool degrees);
+
+    float getNorthDirection(float yaw);
+    float ConvertToShownDirection(float AbsDir, int degree_shift);
+};
+
+#endif 
